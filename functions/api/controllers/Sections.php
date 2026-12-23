@@ -147,8 +147,7 @@ class Sections_controller extends Common_api_functions
             }
         } else {
             // all sections
-            // all sections
-            $result = $this->Sections->fetch_all_sections();
+            $result = $this->fetch_all_with_filter('sections', 'order');
             // check result
             if ($result === false) {
                 return ['code' => 200, 'message' => 'No sections available'];

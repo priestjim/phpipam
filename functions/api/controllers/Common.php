@@ -436,6 +436,126 @@ class Common_api_functions
     }
 
     /**
+     * Builds a WHERE clause that discards rows filter_result() would reject.
+     *
+     * The clause is looser than filter_result(): MySQL compares strings
+     * case-insensitively and numeric values as numbers, the way PHP's ==
+     * does. It never drops a row that filter_result() would keep, so
+     * filter_result() still makes the final decision.
+     *
+     * @return array [$where_sql, $params], or [null, []] when no clause can be built
+     */
+    protected function build_sql_prefilter()
+    {
+        $none = [null, []];
+
+        if (! isset($this->_params->filter_by, $this->_params->filter_value) || ! is_scalar($this->_params->filter_value)) {
+            return $none;
+        }
+
+        $filter_value = (string) $this->_params->filter_value;
+        if (is_blank($filter_value)) {
+            return $none;
+        }
+
+        // PCRE and MySQL REGEXP differ, so regex filters stay in PHP
+        $match = $this->_params->filter_match ?? 'full';
+        if (! in_array($match, ['full', 'partial'], true)) {
+            return $none;
+        }
+
+        // API field name to column name, as remap_keys() maps them before filter_result() runs
+        $columns = ['deviceId' => 'switch', 'tag' => 'state'];
+        $column = $columns[$this->_params->filter_by] ?? $this->_params->filter_by;
+
+        // addresses are stored as decimals but filtered in dotted form
+        if (in_array($column, ['ip', 'ip_addr', 'subnet'], true)) {
+            return $none;
+        }
+
+        if (! is_array($this->valid_keys) || ! in_array($column, $this->valid_keys, true)) {
+            return $none;
+        }
+
+        $column = $this->Database->escape($column);
+        if (is_blank($column)) {
+            return $none;
+        }
+
+        if ($match == 'partial') {
+            $like = '%'.strtr($filter_value, ['!' => '!!', '%' => '!%', '_' => '!_']).'%';
+
+            return ["`$column` LIKE ? ESCAPE '!'", [$like]];
+        }
+
+        // filter_result() uses ==, which compares numeric strings as numbers ("010" == "10")
+        if (is_numeric($filter_value)) {
+            return ["`$column` + 0 = ? + 0", [$filter_value]];
+        }
+
+        return ["`$column` = ?", [$filter_value]];
+    }
+
+    /**
+     * Fetches all objects from a table, discarding rows that cannot match filter_by in SQL.
+     *
+     * prepare_result() still runs filter_result() on the rows returned, so the
+     * response is the same as for fetch_all_objects().
+     *
+     * @param  string  $table
+     * @param  string  $sortField  (default: 'id')
+     * @param  bool  $sortAsc  (default: true)
+     * @return array|false
+     */
+    protected function fetch_all_with_filter($table, $sortField = 'id', $sortAsc = true)
+    {
+        [$where, $params] = $this->build_sql_prefilter();
+
+        if ($where === null) {
+            return $this->Tools->fetch_all_objects($table, $sortField, $sortAsc);
+        }
+
+        $escapedTable = $this->Database->escape($table);
+        $escapedSort = $this->Database->escape($sortField);
+
+        // same sort field exceptions as Database_PDO::getObjects()
+        if ($table == 'vlans' && $sortField == 'id') {
+            $escapedSort = 'vlanId';
+        }
+
+        if ($table == 'vrf' && $sortField == 'id') {
+            $escapedSort = 'vrfId';
+        }
+
+        $order = "ORDER BY `$escapedSort` ".($sortAsc ? 'ASC' : 'DESC');
+
+        try {
+            $result = $this->Database->getObjectsQuery($table, "SELECT * FROM `$escapedTable` WHERE $where $order", $params);
+
+            // No row matches. Return one non-matching row so that filter_result()
+            // validates filter_by and answers 404, as it does for a full fetch.
+            if (is_array($result) && $result === []) {
+                $result = $this->Database->getObjectsQuery($table, "SELECT * FROM `$escapedTable` $order LIMIT 1");
+            }
+        } catch (Exception) {
+            return $this->Tools->fetch_all_objects($table, $sortField, $sortAsc);
+        }
+
+        if (! is_array($result) || $result === []) {
+            return false;
+        }
+
+        // fetch_all_objects() adds a dotted ip field to addresses through the object cache
+        if ($table == 'ipaddresses') {
+            foreach ($result as $r) {
+                $r->ip = $this->Tools->transform_address($r->ip_addr, 'dotted');
+            }
+        }
+
+        return $result;
+    }
+
+    /**
      * Creates links for GET requests
      *
      * @param  array  $result

@@ -196,18 +196,17 @@ class Subnets_controller extends Common_api_functions
 
             // addresses in subnet
             if ($this->_params->id2 == 'addresses') {
-                $result = $this->read_subnet_addresses();
-                // if {ip} is set filter it out
-                if (isset($this->_params->id3) && is_array($result)) {
-                    foreach ($result as $k => $r) {
-                        if ($r->ip !== $this->_params->id3) {
-                            unset($result[$k]);
-                        }
-                    }
-
-                    if (count($result) == 0) {
-                        $result = false;
-                    }
+                // if {ip} is set query directly by subnetId + ip_addr
+                if (isset($this->_params->id3)) {
+                    $ip_decimal = $this->Subnets->transform_address($this->_params->id3, 'decimal');
+                    $result = $this->Database->getObjectsQuery(
+                        'ipaddresses',
+                        'SELECT * FROM `ipaddresses` WHERE `subnetId` = ? AND `ip_addr` = ?',
+                        [$this->_params->id, $ip_decimal]
+                    );
+                    $result = (is_array($result) && $result !== []) ? $result : false;
+                } else {
+                    $result = $this->read_subnet_addresses();
                 }
 
                 // check result
@@ -756,8 +755,8 @@ class Subnets_controller extends Common_api_functions
      */
     private function read_all_subnets()
     {
-        // fetch
-        $results = $this->Subnets->fetch_all_subnets();
+        // fetch with SQL-level filter if applicable
+        $results = $this->fetch_all_with_filter('subnets', 'id');
 
         if (! is_array($results)) {
             return false;
@@ -859,19 +858,22 @@ class Subnets_controller extends Common_api_functions
     {
         // transform
         $this->_params->id2 = $this->Subnets->transform_address($this->_params->id2, 'decimal');
-        // check
-        $subnet = $this->Tools->fetch_multiple_objects('subnets', 'subnet', $this->_params->id2);
-        // validate mask
-        if ($subnet !== false) {
-            foreach ($subnet as $s) {
-                if ($s->mask == $this->_params->id3) {
-                    $result[] = $s;
-                }
+        // query by subnet, then match the mask
+        $subnets = $this->Database->getObjectsQuery(
+            'subnets',
+            'SELECT * FROM `subnets` WHERE `subnet` = ?',
+            [$this->_params->id2]
+        );
+
+        $result = [];
+        foreach ($subnets as $s) {
+            if ($s->mask == $this->_params->id3) {
+                $result[] = $s;
             }
         }
 
         // result
-        return ! isset($result) ? false : $result;
+        return $result === [] ? false : $result;
     }
 
     /**
